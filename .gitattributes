@@ -1,0 +1,2 @@
+* text=auto eol=lf
+bin/repo2repro.js text eol=lf
