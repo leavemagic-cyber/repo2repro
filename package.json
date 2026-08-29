@@ -1,0 +1,41 @@
+{
+  "name": "repo2repro",
+  "version": "0.1.0",
+  "description": "Turn a failing JavaScript or TypeScript repository into a smaller, verified reproduction.",
+  "type": "module",
+  "bin": {
+    "repo2repro": "bin/repo2repro.js"
+  },
+  "exports": "./src/index.js",
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "README.zh-TW.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check bin/repo2repro.js && node --check src/advisor.js && node --check src/args.js && node --check src/cli.js && node --check src/index.js && node --check src/oracle.js && node --check src/process.js && node --check src/project.js && node --check src/reducer.js"
+  },
+  "keywords": [
+    "minimal-reproduction",
+    "bug-report",
+    "debugging",
+    "javascript",
+    "typescript",
+    "cli"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leavemagic-cyber/repo2repro.git"
+  },
+  "bugs": {
+    "url": "https://github.com/leavemagic-cyber/repo2repro/issues"
+  },
+  "homepage": "https://github.com/leavemagic-cyber/repo2repro#readme"
+}
