@@ -86,18 +86,22 @@ export async function discoverSource(source, timeoutMs) {
 
   const listed = listResult.stdout.split("\0").filter(Boolean);
   const files = [];
-  const skippedSensitive = [];
+  const skippedSensitive = new Set();
   for (const entry of listed) {
     const relativePath = portable(path.normalize(entry));
     if (path.isAbsolute(entry) || relativePath === ".." || relativePath.startsWith("../")) {
       throw new Error(`Git returned an unsafe path: ${entry}`);
     }
     if (isSensitivePath(relativePath)) {
-      skippedSensitive.push(relativePath);
+      skippedSensitive.add(relativePath);
       continue;
     }
     const sourcePath = path.join(source, relativePath);
-    const stat = await fs.lstat(sourcePath);
+    const stat = await fs.lstat(sourcePath).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!stat) continue;
     if (stat.isSymbolicLink()) {
       throw new Error(`Symbolic links are not supported in v0.1: ${relativePath}`);
     }
@@ -107,10 +111,24 @@ export async function discoverSource(source, timeoutMs) {
     files.push(relativePath);
   }
   files.sort();
+
+  const ignoredResult = await runProcess({
+    command: "git",
+    args: ["-C", source, "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
+    cwd: source,
+    timeoutMs
+  });
+  if (ignoredResult.exitCode === 0) {
+    for (const row of ignoredResult.stdout.split("\0").filter(Boolean)) {
+      if (!row.startsWith("!! ")) continue;
+      const relativePath = portable(path.normalize(row.slice(3)));
+      if (isSensitivePath(relativePath)) skippedSensitive.add(relativePath);
+    }
+  }
   if (!files.includes("package.json")) {
     throw new Error("The source manifest must contain package.json. v0.1 supports JavaScript/TypeScript npm projects.");
   }
-  return { files, skippedSensitive };
+  return { files, skippedSensitive: [...skippedSensitive].sort() };
 }
 
 export async function copyManifest(source, destination, files) {
@@ -142,7 +160,7 @@ async function walk(root, current = "", output = []) {
   const directory = path.join(root, current);
   const entries = await fs.readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
-    if (current === "" && SKIP_DIRECTORIES.has(entry.name)) continue;
+    if (entry.isDirectory() && SKIP_DIRECTORIES.has(entry.name)) continue;
     const relativePath = portable(path.join(current, entry.name));
     if (entry.isDirectory()) {
       await walk(root, relativePath, output);
@@ -174,7 +192,13 @@ export async function captureTree(root) {
     if (totalBytes > SNAPSHOT_LIMIT) {
       throw new Error("The project snapshot exceeds 256 MB. v0.1 will not run a command it cannot restore safely.");
     }
-    entries.set(relativePath, { type: "file", content, mode: stat.mode });
+    entries.set(relativePath, {
+      type: "file",
+      content,
+      mode: stat.mode,
+      atimeMs: stat.atimeMs,
+      mtimeMs: stat.mtimeMs
+    });
   }
   return entries;
 }
@@ -204,10 +228,16 @@ export async function restoreTree(root, snapshot) {
       continue;
     }
     const current = stat?.isFile() ? await fs.readFile(filePath) : null;
-    if (!current?.equals(entry.content)) {
+    const contentChanged = !current?.equals(entry.content);
+    const modeChanged = stat?.isFile() && (stat.mode & 0o777) !== (entry.mode & 0o777);
+    const timeChanged = stat?.isFile() && Math.abs(stat.mtimeMs - entry.mtimeMs) > 2;
+    if (contentChanged) {
       if (stat && !stat.isFile()) await fs.rm(filePath, { force: true, recursive: true });
       await fs.writeFile(filePath, entry.content);
+    }
+    if (contentChanged || modeChanged || timeChanged) {
       await fs.chmod(filePath, entry.mode);
+      await fs.utimes(filePath, new Date(entry.atimeMs), new Date(entry.mtimeMs));
       (stat ? mutation.changed : mutation.deleted).push(relativePath);
     }
   }
@@ -220,11 +250,25 @@ export async function removeEmptyDirectories(root, current = "") {
   const directory = path.join(root, current);
   const entries = await fs.readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isDirectory() || (current === "" && SKIP_DIRECTORIES.has(entry.name))) continue;
+    if (!entry.isDirectory() || SKIP_DIRECTORIES.has(entry.name)) continue;
     const relativePath = portable(path.join(current, entry.name));
     await removeEmptyDirectories(root, relativePath);
     const remaining = await fs.readdir(path.join(root, relativePath));
     if (remaining.length === 0) await fs.rmdir(path.join(root, relativePath));
+  }
+}
+
+export async function removeDependencyDirectories(root, current = "") {
+  const directory = path.join(root, current);
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === ".git") continue;
+    const relativePath = portable(path.join(current, entry.name));
+    if (entry.name === "node_modules") {
+      await fs.rm(path.join(root, relativePath), { recursive: true, force: true });
+      continue;
+    }
+    await removeDependencyDirectories(root, relativePath);
   }
 }
 
@@ -244,6 +288,7 @@ export function detectPackageManager(packageJson, files) {
   if (declared && declared !== "npm") return declared;
   if (files.includes("pnpm-lock.yaml")) return "pnpm";
   if (files.includes("yarn.lock")) return "yarn";
+  if (files.includes("bun.lock") || files.includes("bun.lockb")) return "bun";
   return "npm";
 }
 

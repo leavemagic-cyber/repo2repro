@@ -48,6 +48,10 @@ repo2repro --source ./my-app --output ../my-app-repro -- npm test -- --run tests
 
 輸出目錄不可預先存在；工具不會覆寫它。
 
+縮減可能需要時間：最壞上限大約是 `--max-attempts × --timeout`，再加上套件安裝時間。CLI 會逐次顯示接受或撤回的嘗試，不會讓長時間縮減看起來像當機。
+
+`--` 後面必須是「可執行檔＋參數」，不是 shell 表達式；pipe、redirect、環境變數指定或複合命令請先包成 package script。命令會原樣寫進 `REPRO.md` 與 JSON report，絕對不要把 credential 放進命令參數。
+
 ### 怎麼指定「同一個錯誤」
 
 若輸出穩定，直接使用預設的完整失敗指紋：
@@ -55,6 +59,8 @@ repo2repro --source ./my-app --output ../my-app-repro -- npm test -- --run tests
 ```sh
 repo2repro --output ../repro -- npm test -- --run tests/bug.test.ts
 ```
+
+自動指紋假設 Git 可見副本已包含抵達原 bug 所需的一切。如果偵測到被排除的敏感路徑檔案，Repo2Repro 會強制要求 `--match`，避免「缺少設定」錯誤偷偷取代真正問題；只要被忽略的執行期資料可能影響命令，也應使用 `--match`。
 
 若輸出包含時間、port、順序或其他雜訊，請使用夠精準的正規表示式：
 

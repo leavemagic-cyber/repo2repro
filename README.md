@@ -31,7 +31,7 @@ For each run, Repo2Repro:
 6. Removes `node_modules`, performs `npm ci`, and reproduces the failure three more times.
 7. Writes `REPRO.md` and `repo2repro-report.json` beside the reduced project.
 
-The report records the command, failure signal, exit code, reduction attempts, removed files and dependencies, clean verification count, and safety settings.
+The report records the command, failure signal, exit code, reduction attempts, removed files and dependencies, final verification count, whether a clean install occurred, and safety settings.
 
 ## Why not just use a reducer?
 
@@ -55,6 +55,10 @@ repo2repro --source ./my-app --output ../my-app-repro -- npm test -- --run tests
 
 The output directory must not exist. Repo2Repro refuses to overwrite it.
 
+Reduction can take time: the upper bound is roughly `--max-attempts × --timeout`, plus package installs. The CLI reports every accepted or reverted attempt so a slow reducer does not look hung.
+
+The command after `--` is an executable plus arguments, not a shell expression. Put pipes, redirects, environment assignments, or compound commands in a package script first. The command is copied into `REPRO.md` and the JSON report, so never put a credential in a command argument.
+
 ### Choosing the failure signal
 
 Use the default exact fingerprint when output is deterministic:
@@ -62,6 +66,8 @@ Use the default exact fingerprint when output is deterministic:
 ```sh
 repo2repro --output ../repro -- npm test -- --run tests/bug.test.ts
 ```
+
+The automatic fingerprint assumes the Git-visible copy contains everything needed to reach the intended bug. If Repo2Repro detects an excluded sensitive-path file, it requires `--match` so a “missing configuration” error cannot silently replace your real failure. Use `--match` whenever ignored runtime data may affect the command.
 
 Use a narrow regular expression when timestamps, ports, ordering, or timing make the full output noisy:
 

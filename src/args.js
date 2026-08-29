@@ -126,7 +126,3 @@ export function parseArgs(argv, version) {
     allowScripts: flags.has("--allow-scripts")
   };
 }
-
-export function helpText(version) {
-  return HELP.replace("${VERSION}", version);
-}

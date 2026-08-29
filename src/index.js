@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { askAdvisor } from "./advisor.js";
@@ -12,6 +12,8 @@ import {
   pathIsProtected,
   copyManifest,
   readPackageJson,
+  removeDependencyDirectories,
+  removeEmptyDirectories,
   validatePaths,
   walkProjectFiles
 } from "./project.js";
@@ -23,8 +25,13 @@ import {
 } from "./reducer.js";
 import { VERSION } from "./version.js";
 
+const RESERVED_RESULT_FILES = new Set(["repro.md", "repo2repro-report.json"]);
+
 function commandDisplay(command) {
-  return command.map((part) => /[\s"']/u.test(part) ? JSON.stringify(part) : part).join(" ");
+  return command.map((part) => /^[A-Za-z0-9_./:@%+=,-]+$/u.test(part)
+    ? part
+    : `'${part.replaceAll("'", `'"'"'`)}'`
+  ).join(" ");
 }
 
 function sameList(left, right) {
@@ -75,9 +82,17 @@ export async function runReproduction(options, log = () => {}) {
   let workCreated = false;
   try {
     const sourceState = await discoverSource(options.source, options.timeoutMs);
+    const reservedCollision = sourceState.files.find((relativePath) => RESERVED_RESULT_FILES.has(relativePath.toLowerCase()));
+    if (reservedCollision) {
+      throw new Error(`The source already contains reserved result file ${reservedCollision}. Rename it before running v0.1.`);
+    }
+    if (sourceState.skippedSensitive.length > 0 && !options.match) {
+      throw new Error(`Excluded ${sourceState.skippedSensitive.length} sensitive-path file(s). Pass --match with the intended failure signal so a missing secret cannot become the baseline.`);
+    }
     const sourceDigest = await manifestFingerprint(options.source, sourceState.files);
-    await copyManifest(options.source, workRoot, sourceState.files);
+    await fs.mkdir(workRoot, { recursive: true });
     workCreated = true;
+    await copyManifest(options.source, workRoot, sourceState.files);
     log(`Copied ${sourceState.files.length} Git-visible files; excluded ${sourceState.skippedSensitive.length} sensitive-path file(s).`);
 
     const initialPackage = await readPackageJson(workRoot);
@@ -100,7 +115,9 @@ export async function runReproduction(options, log = () => {}) {
     });
     log(`Captured ${options.baselineRuns} stable failing runs (exit ${oracle.exitCode}).`);
 
-    const reductionState = createReductionState(options.maxAttempts);
+    const reductionState = createReductionState(options.maxAttempts, ({ attempt, kind, count, accepted }) => {
+      log(`Attempt ${attempt}/${options.maxAttempts}: ${accepted ? "accepted" : "reverted"} removal of ${count} ${kind}.`);
+    });
     const localPrefixes = localDependencyPrefixes(initialPackage, workRoot);
     const advisorCandidates = (await walkProjectFiles(workRoot)).filter((relativePath) =>
       relativePath !== "package.json"
@@ -123,6 +140,7 @@ export async function runReproduction(options, log = () => {}) {
     });
     if (options.advisorCommand) log(`Advisor proposed ${advisor.proposedGroups} group(s); every group will still be verified.`);
 
+    log(`Starting reduction with a budget of ${options.maxAttempts} attempt(s).`);
     await reduceFiles({
       root: workRoot,
       oracle,
@@ -147,15 +165,6 @@ export async function runReproduction(options, log = () => {}) {
       await fs.rm(path.join(workRoot, "node_modules"), { recursive: true, force: true });
       await requireInstall(workRoot, options, { clean: true });
     }
-    for (let run = 1; run <= options.verifyRuns; run += 1) {
-      const verdict = await oracle.check();
-      if (!verdict.pass) throw new Error(`Clean verification run ${run} failed: ${verdict.reason}.`);
-    }
-    log(`Verified the reduced failure ${options.verifyRuns} time(s) after a clean install.`);
-
-    if (!options.skipInstall) {
-      await fs.rm(path.join(workRoot, "node_modules"), { recursive: true, force: true });
-    }
     const currentSource = await discoverSource(options.source, options.timeoutMs);
     const currentDigest = await manifestFingerprint(options.source, sourceState.files);
     if (!sameList(sourceState.files, currentSource.files) || currentDigest !== sourceDigest) {
@@ -174,7 +183,8 @@ export async function runReproduction(options, log = () => {}) {
         exitCode: oracle.exitCode,
         signal: failureSignal(options, oracle),
         baselineRuns: options.baselineRuns,
-        cleanVerificationRuns: options.verifyRuns
+        verificationRuns: options.verifyRuns,
+        cleanInstallPerformed: !options.skipInstall
       },
       reduction: {
         attempts: reductionState.attempts,
@@ -192,7 +202,7 @@ export async function runReproduction(options, log = () => {}) {
         acceptedGroups: reductionState.advisorAcceptedGroups
       },
       safety: {
-        sourceRepositoryUnchanged: true,
+        copiedSourceManifestUnchanged: true,
         gitIgnoredFilesNotCopied: true,
         sensitivePathFilesExcluded: sourceState.skippedSensitive,
         lifecycleScriptsAllowed: options.allowScripts
@@ -204,14 +214,19 @@ export async function runReproduction(options, log = () => {}) {
       }
     };
     await writeResultFiles(workRoot, report, options);
+
+    for (let run = 1; run <= options.verifyRuns; run += 1) {
+      const verdict = await oracle.check();
+      if (!verdict.pass) throw new Error(`Final verification run ${run} failed: ${verdict.reason}.`);
+    }
+    log(`Verified the final output ${options.verifyRuns} time(s)${options.skipInstall ? " without an install step" : " after a clean install"}.`);
+
+    if (!options.skipInstall) await removeDependencyDirectories(workRoot);
+    await removeEmptyDirectories(workRoot);
     await fs.rename(workRoot, options.output);
     workCreated = false;
     return { report, output: options.output };
   } finally {
     if (workCreated) await fs.rm(workRoot, { recursive: true, force: true });
   }
-}
-
-export function reportDigest(report) {
-  return createHash("sha256").update(JSON.stringify(report)).digest("hex");
 }

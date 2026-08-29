@@ -68,7 +68,7 @@ export async function createOracle({ root, command, timeoutMs, baselineRuns, mat
     const reason = rejectReason(result);
     if (reason) throw new Error(`Baseline run ${run} is not usable: ${reason}.`);
     const identity = fingerprint(result, [root]);
-    if (match && !match.test(`${result.stdout}\n${result.stderr}`)) {
+    if (match && !match.test(identity.normalized)) {
       throw new Error(`Baseline run ${run} did not match --match ${JSON.stringify(match.source)}.`);
     }
     observations.push({ result, identity });
@@ -94,8 +94,9 @@ export async function createOracle({ root, command, timeoutMs, baselineRuns, mat
       if (result.exitCode !== exitCode) return { pass: false, reason: "exit code changed", result };
       if (match) {
         match.lastIndex = 0;
+        const identity = fingerprint(result, [root]);
         return {
-          pass: match.test(`${result.stdout}\n${result.stderr}`),
+          pass: match.test(identity.normalized),
           reason: "failure signal changed",
           result
         };

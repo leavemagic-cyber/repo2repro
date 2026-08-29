@@ -15,6 +15,7 @@ const PROTECTED_FILES = new Set([
   "package.json",
   "package-lock.json",
   "npm-shrinkwrap.json",
+  ".gitignore",
   "LICENSE",
   "LICENSE.md",
   "LICENSE.txt",
@@ -22,6 +23,12 @@ const PROTECTED_FILES = new Set([
   "COPYING",
   "NOTICE"
 ]);
+
+function isProtectedFile(relativePath) {
+  const base = path.posix.basename(relativePath);
+  if (PROTECTED_FILES.has(relativePath)) return true;
+  return /^(?:licen[cs]e|copying|notice)(?:\..+)?$/i.test(base);
+}
 
 function partition(items, count) {
   const groups = [];
@@ -60,14 +67,15 @@ async function ddmin(items, tryRemove, hasBudget) {
   return remaining;
 }
 
-export function createReductionState(maxAttempts) {
+export function createReductionState(maxAttempts, onAttempt = () => {}) {
   return {
     attempts: 0,
     maxAttempts,
     acceptedAttempts: 0,
     removedFiles: [],
     removedDependencies: [],
-    advisorAcceptedGroups: 0
+    advisorAcceptedGroups: 0,
+    onAttempt
   };
 }
 
@@ -85,7 +93,7 @@ export async function npmInstall(root, { allowScripts, packageLock = true, lockO
 
 function candidateFiles(files, localPrefixes) {
   return files.filter((relativePath) =>
-    !PROTECTED_FILES.has(relativePath)
+    !isProtectedFile(relativePath)
     && !pathIsProtected(relativePath, localPrefixes)
   );
 }
@@ -145,9 +153,11 @@ export async function reduceFiles({ root, oracle, state, advisorGroups = [], use
         state.removedFiles.push(...moved);
         candidates = without(candidates, moved);
         await removeEmptyDirectories(root);
+        state.onAttempt({ attempt: state.attempts, kind: "file(s)", count: moved.length, accepted: true });
         return true;
       }
       await restoreMoved(root, stash, moved);
+      state.onAttempt({ attempt: state.attempts, kind: "file(s)", count: moved.length, accepted: false });
       return false;
     } catch (error) {
       await restoreMoved(root, stash, moved);
@@ -192,16 +202,19 @@ export async function reduceDependencies({ root, oracle, state, allowScripts, ti
     const installed = await npmInstall(root, { allowScripts, packageLock: false, timeoutMs });
     if (!installed.ok) {
       await restorePackage(before);
+      state.onAttempt({ attempt: state.attempts, kind: "dependency entry/entries", count: group.length, accepted: false });
       return false;
     }
     const verdict = await oracle.check();
     if (!verdict.pass) {
       await restorePackage(before);
+      state.onAttempt({ attempt: state.attempts, kind: "dependency entry/entries", count: group.length, accepted: false });
       return false;
     }
     currentPackage = candidate;
     state.acceptedAttempts += 1;
     state.removedDependencies.push(...group.map(({ section, name }) => `${section}:${name}`));
+    state.onAttempt({ attempt: state.attempts, kind: "dependency entry/entries", count: group.length, accepted: true });
     return true;
   };
 

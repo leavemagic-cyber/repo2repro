@@ -53,7 +53,7 @@ export function runProcess({ command, args = [], cwd, timeoutMs, input = null })
     const executable = windowsExecutable(command, args);
     const child = spawn(executable.command, executable.args, {
       cwd,
-      env: { ...process.env, CI: process.env.CI ?? "1", NO_COLOR: "1" },
+      env: { ...process.env, NO_COLOR: process.env.NO_COLOR ?? "1" },
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"]
     });
