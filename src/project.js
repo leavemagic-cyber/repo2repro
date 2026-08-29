@@ -72,7 +72,8 @@ export async function discoverSource(source, timeoutMs) {
     throw new Error("The source must be a Git repository root. Initialize Git or pass the repository root with --source.");
   }
   const gitRoot = rootResult.stdout.trim();
-  if (!samePath(gitRoot, source)) {
+  const [realGitRoot, realSource] = await Promise.all([fs.realpath(gitRoot), fs.realpath(source)]);
+  if (!samePath(realGitRoot, realSource)) {
     throw new Error(`--source must be the Git repository root: ${gitRoot}`);
   }
 
